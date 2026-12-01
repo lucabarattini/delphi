@@ -113,6 +113,9 @@
         .question { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
         .question:last-child { border-bottom: 0; }
         .question q { font-style: italic; }
+        .question a, .kalshi-link { color: var(--ink); text-decoration: underline dotted; text-underline-offset: 2px; }
+        .block h3.with-link { display: flex; justify-content: space-between; align-items: baseline; }
+        .kalshi-link { font-size: 11px; letter-spacing: 0; text-transform: none; font-weight: 600; }
         .crowd { background: var(--sand); border-radius: 8px; padding: 9px 11px; }
         .crowd b { font-size: 17px; }
         .strip { display: grid; grid-template-columns: 40px 1fr; align-items: start; gap: 6px; margin-top: 4px; }
@@ -434,7 +437,12 @@
 
         function questionLine(card, code) {
             const market = card.markets[code] || {};
-            return el("div", { class: "question" }, el("q", {}, market.question || code + " wins"), el("span", {}, "YES costs " + cents(market.ask)));
+            const label = "YES costs " + cents(market.ask);
+            const hint = card.mode === "replay"
+                ? "Kalshi's 1-minute candles for the 6 minutes before tip-off. This price is the yes_ask close of the candle that ends 3 minutes before."
+                : "Kalshi's data for this market right now: yes_bid_dollars and yes_ask_dollars.";
+            const priced = market.check ? el("a", { href: market.check, target: "_blank", rel: "noopener", title: hint }, label) : el("span", {}, label);
+            return el("div", { class: "question" }, el("q", {}, market.question || code + " wins"), priced);
         }
 
         function strip(card, code) {
@@ -477,7 +485,13 @@
                 "article",
                 { class: "card" },
                 el("div", { class: "card-head" }, teamBlock(card, card.away), el("span", { class: "at" }, "at"), teamBlock(card, card.home), el("div", { class: "tip" }, tipTime(card.tip), el("span", { class: "tag" }, timing))),
-                el("div", { class: "block" }, el("h3", {}, "The question on Kalshi"), questionLine(card, card.away), questionLine(card, card.home)),
+                el(
+                    "div",
+                    { class: "block" },
+                    el("h3", { class: "with-link" }, "The question on Kalshi", card.page ? el("a", { class: "kalshi-link", href: card.page, target: "_blank", rel: "noopener" }, "Open on Kalshi \u2197") : null),
+                    questionLine(card, card.away),
+                    questionLine(card, card.home)
+                ),
                 el("div", { class: "block crowd" }, el("h3", {}, "The crowd says"), favorite ? el("div", {}, el("b", {}, favorite + " wins"), ", " + percent(crowd.implied) + " chance by the price") : el("div", {}, "No price yet.")),
                 reveal,
                 boxes,

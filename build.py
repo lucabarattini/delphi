@@ -71,9 +71,9 @@ def list_markets():
 
 #-----Read bid and ask 5, 3 and 1 minutes before tip-off from 1-minute candles----
 def prices_before(ticker, tip):
-    end = int(tip.timestamp())
-    data, _ = kalshi.get(f"/series/{kalshi.SERIES}/markets/{ticker}/candlesticks",
-                         {"start_ts": end - 360, "end_ts": end, "period_interval": 1}, tries=4)
+    path, params = kalshi.candles_request(ticker, tip)
+    end = params["end_ts"]
+    data, _ = kalshi.get(path, params, tries=4)
     candles = sorted((data or {}).get("candlesticks") or [], key=lambda candle: candle["end_period_ts"])
 
     prices = {}

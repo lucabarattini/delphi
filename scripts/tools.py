@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from agents import RunContextWrapper, function_tool
@@ -43,6 +43,7 @@ class Run:
     history: dict = field(default_factory=dict)
     orders: list = field(default_factory=list)
     analysts: int = 0
+    limited: bool = False
 
 
 #-----Tonight's date in Eastern time----
@@ -115,7 +116,8 @@ def game_entry(event_ticker, tip, markets, source, **extra):
 
     return {"event_ticker": event_ticker, "game": f"{away} at {home}", "away": away, "home": home,
             "tip": tip.strftime("%Y-%m-%d %H:%M ET"), **extra, "markets": markets,
-            "crowd": {"favorite": favorite, "implied": priced.get(favorite)}, "source": source}
+            "crowd": {"favorite": favorite, "implied": priced.get(favorite)}, "source": source,
+            "page": kalshi.game_page(event_ticker)}
 
 
 #-----Tonight's games and open bets, straight from Kalshi----
@@ -136,7 +138,8 @@ def live_slate(night):
         tip = (occurrence - timedelta(hours=3)).astimezone(EASTERN)
         minutes = round((tip - now).total_seconds() / 60)
         prices = {code: {"ticker": market["ticker"], "question": market.get("title", ""), "bid": price(market.get("yes_bid_dollars")),
-                         "ask": price(market.get("yes_ask_dollars")), "volume": round(float(market.get("volume_fp") or 0))}
+                         "ask": price(market.get("yes_ask_dollars")), "volume": round(float(market.get("volume_fp") or 0)),
+                         "check": f"{kalshi.BASE}/markets/{market['ticker']}"}
                   for code, market in markets.items()}
 
         source = f"[Kalshi live]({kalshi.BASE}/events/{event['event_ticker']})"
@@ -157,12 +160,18 @@ def replay_slate(night):
     for event_ticker, rows in events.items():
         tip = datetime.fromisoformat(TIPS[next(iter(rows.values()))["game_id"]])
         markets = {code: {"ticker": row["ticker"], "question": row["question"], "bid": price(row["bid_t3"]),
-                          "ask": price(row["ask_t3"])} for code, row in rows.items()}
+                          "ask": price(row["ask_t3"]), "check": candles_url(row["ticker"], tip)} for code, row in rows.items()}
         source = f"[Kalshi T-3 prices]({DATA_URL}kalshi_t3.csv)"
         games.append(game_entry(event_ticker, tip, markets, source, price_at="3 minutes before tip-off",
                                 provisional=False))
 
     return sorted(games, key=lambda game: (game["tip"], game["event_ticker"])), None
+
+
+#-----The Kalshi API link to the candles a past T-3 price was read from----
+def candles_url(ticker, tip):
+    path, params = kalshi.candles_request(ticker, tip.replace(tzinfo=EASTERN))
+    return f"{kalshi.BASE}{path}?{urlencode(params)}"
 
 
 #-----The slate in either mode----

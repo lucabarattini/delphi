@@ -58,6 +58,17 @@ def fee_per_contract(price):
     return FEE_RATE * price * (1 - price)
 
 
+#-----The page of one game on kalshi.com: the middle part of the path is free text----
+def game_page(event_ticker):
+    return f"https://kalshi.com/markets/{SERIES.lower()}/professional-basketball-game/{event_ticker.lower()}"
+
+
+#-----The request for one market's 1-minute candles over the 6 minutes before tip-off----
+def candles_request(ticker, tip):
+    end = int(tip.timestamp())
+    return f"/series/{SERIES}/markets/{ticker}/candlesticks", {"start_ts": end - 360, "end_ts": end, "period_interval": 1}
+
+
 #-----Fill a dollar amount from the cheapest live offers, level by level (from The Big Short)----
 def walk_book(orderbook_fp, side, dollars):
     opposite = (orderbook_fp or {}).get("no_dollars" if side == "yes" else "yes_dollars") or []

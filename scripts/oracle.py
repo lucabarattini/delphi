@@ -18,19 +18,30 @@ from scripts.tools import (BETS, Run, frozen_at, get_current_games, get_historic
 set_tracing_disabled(True)
 litellm.suppress_debug_info = True
 
-MODEL = "vertex_ai/gemini-4-argon"
+MODEL = "vertex_ai/gemini-3.8-flash"
+ORACLE_MODEL = "vertex_ai/gemini-4-argon"
 REASONING_EFFORT = "low"
-ARGON = LitellmModel(model=MODEL, api_key="unused")
+FLASH = LitellmModel(model=MODEL, api_key="unused")
+ARGON = LitellmModel(model=ORACLE_MODEL, api_key="unused")
 SETTINGS = ModelSettings(reasoning=Reasoning(effort=REASONING_EFFORT),
-                         extra_args={"vertex_location": "global", "timeout": 30, "num_retries": 1})
+                         extra_args={"vertex_location": "global", "timeout": 30, "num_retries": 2,
+                                     "fallbacks": [ORACLE_MODEL]})
 WRITER_SETTINGS = ModelSettings(reasoning=Reasoning(effort=REASONING_EFFORT),
-                                extra_args={"vertex_location": "global", "timeout": 75, "num_retries": 1})
+                                extra_args={"vertex_location": "global", "timeout": 75, "num_retries": 0,
+                                            "fallbacks": [MODEL]})
 
 MAX_ANALYSTS = 15
-ANALYST_SLOTS = asyncio.Semaphore(8)
+ANALYST_SLOTS = asyncio.Semaphore(4)
 RUN_SECONDS = 240
+BUSY = ("Vertex AI is getting too many requests right now, so the agents could not finish. The games stay on the "
+        "right: try again in a minute.")
 
 sessions: dict[str, dict] = {}
+
+
+#-----Whether Vertex AI turned a call away for too many requests, even after the fallback model----
+def throttled(error):
+    return isinstance(error, litellm.RateLimitError) or "RESOURCE_EXHAUSTED" in str(error)
 
 
 class Trail(PanelHooks):
@@ -84,9 +95,16 @@ async def analyze_game(ctx: RunContextWrapper[Run], event_ticker: str) -> str:
     run.analysts += 1
     run.started.append(game["event_ticker"])
     agent = game_analyst.clone(name=f"Game Analyst {run.analysts}")
-    async with ANALYST_SLOTS:
-        result = await Runner.run(agent, json.dumps({"question": run.question, "game": game}), context=run,
-                                  hooks=run.hooks, max_turns=4)
+    try:
+        async with ANALYST_SLOTS:
+            result = await Runner.run(agent, json.dumps({"question": run.question, "game": game}), context=run,
+                                      hooks=run.hooks, max_turns=4)
+    except Exception as error:
+        if not throttled(error):
+            raise
+        run.limited = True
+        return json.dumps({"error": "Vertex AI is rate limiting requests, so this game was not analyzed. "
+                                    "Do not call analyze_game for it again."})
 
     run.findings[game["event_ticker"]] = str(result.final_output)
     return str(result.final_output)
@@ -118,7 +136,7 @@ prices or verdicts yourself.</role>
 {"question": "will Giannis score 30?", "reply": "ANSWER: Delphi only covers who wins each game: the Kalshi price before tip-off, how often teams at that price won, and what an order would get you. It has no player stats."}
 {"question": "who will win the 2027 NBA title?", "reply": "ANSWER: Delphi only covers single games on the night you pick, not futures. Ask it about tonight's games, or replay a past night."}
 </examples>""",
-    model=ARGON,
+    model=FLASH,
     model_settings=SETTINGS,
     tools=[get_current_games, analyze_game, simulate_order],
 )
@@ -141,7 +159,7 @@ provisional flag, the crowd's favorite and the source of the prices}}</input>
 <output>
 {"game": "MIL at NYK", "crowd": {"favorite": "NYK", "implied": 0.905, "provisional": true, "source": "[Kalshi live](...)"}, "history": {"MIL": {"ask": 0.10, "games": 22, "won": 3, "win_rate": 0.136, "source": "[Kalshi T-3 history](/data/kalshi_t3.csv)"}, "NYK": {"ask": 0.91, "games": 4, "won": 4, "win_rate": 1.0, "source": "[Kalshi T-3 history](/data/kalshi_t3.csv)"}}, "facts": ["NYK 9-3 this season [NBA results](/data/games.csv)", "..."], "gaps": ["what the data could not answer"]}
 </output>""",
-    model=ARGON,
+    model=FLASH,
     model_settings=SETTINGS,
     tools=[get_historical_records, get_historical_bets],
 )
@@ -181,6 +199,8 @@ async def write(message, run):
         return str(result.final_output)
     except Exception as error:
         run.hooks.activity("Verdict Writer", f"failed ({type(error).__name__}: {str(error)[:200]}), showing the cards only")
+        if throttled(error):
+            return BUSY
         return ("The Verdict Writer did not finish, so this answer is only the cards above, built from the tool "
                 "results. Delphi simulates, it never places trades.")
 
@@ -224,11 +244,16 @@ async def consult(message, session_id, mode, date, hooks):
         result = await asyncio.wait_for(Runner.run(planner, question, context=run, hooks=run.hooks, max_turns=6),
                                         RUN_SECONDS)
         reply = str(result.final_output).strip()
-    except (asyncio.TimeoutError, MaxTurnsExceeded) as error:
+    except Exception as error:
+        if not (isinstance(error, (asyncio.TimeoutError, MaxTurnsExceeded)) or throttled(error)):
+            raise
+        run.limited = run.limited or throttled(error)
         run.hooks.activity("Planner", f"stopped ({type(error).__name__}), writing with the findings so far")
 
     if reply.startswith(("CLARIFY:", "ANSWER:")):
         markdown = reply.split(":", 1)[1].strip()
+    elif run.limited and not run.findings:
+        markdown = BUSY
     else:
         markdown = await write(message, run)
 
